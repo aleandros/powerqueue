@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Long task keys no longer lose their issue number in the 48-character slug.
+  GitHub issues of a repository whose `owner/repo` is long enough (for
+  example `GoogleCloudPlatform/terraform-google-kubernetes-engine#1234` and
+  `#1235`) got the same slug, so they shared the `pq/{key}` branch, the
+  worktree directory and the `pq-{slug}` container name. A shortened slug
+  now keeps its last segment.
+
 ## [0.25.1] - 2026-10-28
 
 ### Fixed

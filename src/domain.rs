@@ -1027,7 +1027,14 @@ pub fn label_matches(stored: &str, wanted: &str) -> bool {
     stored.rsplit_once(LABEL_PARENT_SEPARATOR).is_some_and(|(_, child)| child.trim().eq_ignore_ascii_case(wanted))
 }
 
+/// Longest slug [`slugify`] returns.
+const SLUG_MAX: usize = 48;
+
 /// Lower-case, `[a-z0-9-]` only, trimmed, max 48 chars.
+///
+/// A longer slug is shortened in the middle: the last segment (the issue
+/// number of `owner/repo#1234`) is kept when it is short, so long keys that
+/// differ only there still get distinct branches and worktrees.
 pub fn slugify(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut last_dash = false;
@@ -1041,8 +1048,18 @@ pub fn slugify(input: &str) -> String {
             last_dash = true;
         }
     }
+    // Only ASCII from here on, so byte offsets are char boundaries.
     let trimmed = out.trim_end_matches('-');
-    trimmed.chars().take(48).collect::<String>().trim_end_matches('-').to_string()
+    if trimmed.len() <= SLUG_MAX {
+        return trimmed.to_string();
+    }
+    match trimmed.rsplit_once('-') {
+        Some((head, tail)) if tail.len() <= SLUG_MAX / 2 => {
+            let head = head[..SLUG_MAX - tail.len() - 1].trim_end_matches('-');
+            format!("{head}-{tail}")
+        }
+        _ => trimmed[..SLUG_MAX].trim_end_matches('-').to_string(),
+    }
 }
 
 /// State of one Claude Code session (one attempt of a task).
@@ -1607,6 +1624,41 @@ mod tests {
         assert_eq!(slugify("  Fix: the thing!! "), "fix-the-thing");
         assert_eq!(slugify("a".repeat(100).as_str()).len(), 48);
         assert_eq!(slugify("---"), "");
+    }
+
+    #[test]
+    fn long_github_keys_keep_the_issue_number() {
+        let key = |n: u64| slugify(&format!("GoogleCloudPlatform/terraform-google-kubernetes-engine#{n}"));
+        assert_eq!(key(1234), "googlecloudplatform-terraform-google-kubern-1234");
+        assert_ne!(key(1234), key(1235));
+        // The cut used to land inside the number: #1234 and #1299 were both `...-12`.
+        let near = |n: u64| slugify(&format!("GoogleCloudPlatform/kubernetes-engine-samples#{n}"));
+        assert_ne!(near(1234), near(1299));
+        assert!(near(1234).ends_with("-1234") && near(1234).len() == 48);
+        // A long last segment is cut like any other text.
+        assert_eq!(slugify(&format!("x-{}", "b".repeat(60))), format!("x-{}", "b".repeat(46)));
+    }
+
+    mod properties {
+        use super::super::slugify;
+        use proptest::prelude::*;
+
+        proptest! {
+            #[test]
+            fn github_keys_of_one_repository_never_share_a_slug(
+                repository in "[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}",
+                a in 1_u64..10_000_000,
+                b in 1_u64..10_000_000,
+            ) {
+                prop_assume!(a != b);
+                let (sa, sb) = (slugify(&format!("{repository}#{a}")), slugify(&format!("{repository}#{b}")));
+                prop_assert_ne!(&sa, &sb);
+                for s in [&sa, &sb] {
+                    prop_assert!(s.len() <= 48 && !s.starts_with('-') && !s.ends_with('-'), "{s}");
+                    prop_assert!(s.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'), "{s}");
+                }
+            }
+        }
     }
 
     #[test]
